@@ -2,7 +2,7 @@ import os
 import time
 import numpy as np
 import tensorflow as tf
-import horovod.tensorflow.keras as hvd
+
 from tensorflow import keras
 from keras.models import Model
 from keras.applications.resnet50 import ResNet50, preprocess_input
@@ -94,7 +94,7 @@ def load_and_preprocess_style_image(path_to_img):
     img = tf.image.decode_image(img, channels=3)
     img = tf.image.convert_image_dtype(img, tf.float16)
     img = tf.image.resize(img, (224, 224))
-    img = img[tf.newaxis, :]
+    img = tf.expand_dims(img, axis=0)
     return img
 
 def load_and_preprocess_content_image(path_to_img, style_image_shape):
@@ -102,7 +102,7 @@ def load_and_preprocess_content_image(path_to_img, style_image_shape):
     img = tf.image.decode_image(img, channels=3)
     img = tf.image.convert_image_dtype(img, tf.float16)
     img = tf.image.resize(img, (style_image_shape[1], style_image_shape[2]))  # Resize to match style image shape
-    img = img[tf.newaxis, :]
+    img = tf.expand_dims(img, axis=0)
     return img
 
 def lrp_backward_propagation(model, input_image, target_layer):
@@ -186,8 +186,7 @@ def extract_features_with_lrp(image, extractor, style_targets):
 
     return content_features_concat
 
-# Initialize Horovod
-hvd.init()
+
 
 # Configure TensorFlow to use only one GPU per process
 gpus = tf.config.experimental.list_physical_devices('GPU')
@@ -195,7 +194,7 @@ if gpus:
     for gpu in gpus:
         tf.config.experimental.set_memory_growth(gpu, True)
     if gpus:
-        tf.config.experimental.set_visible_devices(gpus[hvd.local_rank()], 'GPU')
+        tf.config.experimental.set_memory_growth(gpus[0], True)
 
 # Function to broadcast variables
 @tf.function
@@ -212,7 +211,7 @@ def nst(content_images, style_images, content_layers, style_layers, opt):
     content_targets = [extractor(content_img)['content'] for content_img in content_images]
     
     # Distribute content images across GPUs
-    local_content_images = np.array_split(content_images, hvd.size())[hvd.rank()]
+    local_content_images = content_images
 
     image = tf.Variable(local_content_images[0], trainable=True)
 
@@ -272,11 +271,10 @@ if __name__ == "__main__":
     #opt = tf.keras.optimizers.Adam(learning_rate=0.01, beta_1=0.99, epsilon=1e-1)
 
     # Wrap the optimizer with Horovod's DistributedOptimizer
-    #opt = hvd.DistributedOptimizer(opt) ## This configuration effective for small number of gpus
+    #opt = tf.keras.optimizers.Adam(learning_rate=0.01)) ## This configuration effective for small number of gpus
     
     
     opt = tf.keras.optimizers.Adam()
-    opt = hvd.DistributedOptimizer(opt, backward_passes_per_step=1, average_aggregated_gradients=True) ## This one is effective for multi gpus
     augmented_images = []
     augmented_images = nst(content_images, style_images, content_layers, style_layers, opt)
 
